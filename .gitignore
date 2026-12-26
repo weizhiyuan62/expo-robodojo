@@ -9,10 +9,11 @@ __pycache__/
 .ruff_cache/
 build/
 dist/
-/storage/
+/storage
 /logs/
 /outputs/
 /multirun/
 /swanlog/
 /thirdparty/*
 !/thirdparty/README.md
+/.agent/
