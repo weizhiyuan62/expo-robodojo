@@ -8,7 +8,7 @@ seed=${START_SEED:-11000}
 bash commands/prepare_hetao.sh
 pids=()
 for ((i=0; i<count; i++)); do
-    GPU=$i bash commands/collect.sh --seed "$((seed + i * episodes))" --episodes "$episodes" &
+    GPU=$i bash commands/collect.sh --seed "$((seed + i * episodes))" --episodes "$episodes" --profile "${PROFILE:-pilot}" &
     pids+=("$!")
 done
 status=0

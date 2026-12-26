@@ -13,12 +13,35 @@ import numpy as np
 from plug_rule import DOJO, ROOT, rollout, run
 
 
-def make_layout(seed):
+def tier(seed):
+    # Each group of ten contains two easy, six medium and two wide scenes.
+    return ("medium", "wide", "easy", "medium", "medium")[seed % 5]
+
+
+def make_layout(seed, profile="pilot"):
     from scipy.spatial.transform import Rotation
 
     template = DOJO / "Assets/Eval_Layout/RoboDojo/arx_x5/0/plug_in_charger_0.json"
     scene = json.loads(template.read_text())
     rng = np.random.default_rng(seed)
+    if profile == "coverage":
+        # Sample absolute XY and yaw independently, retaining the asset's small tilt.
+        bounds = {
+            "easy":   ((-.32, -.26, -.16, -.13), (.18, .23, -.15, -.115), 12),
+            "medium": ((-.37, -.21, -.21, -.10), (.15, .27, -.15, -.075), 25),
+            "wide":   ((-.42, -.14, -.25, -.10), (.15, .34, -.15, -.05), 30),
+        }
+        left, right, limit = bounds[tier(seed)]
+        for label, (xmin, xmax, ymin, ymax) in zip(("charger", "socket"), (left, right)):
+            obj = scene["Rigid"][label][0]
+            obj["default_pos"][:2] = [rng.uniform(xmin, xmax), rng.uniform(ymin, ymax)]
+            rot = Rotation.from_quat(obj["default_ori"], scalar_first=True)
+            delta = rng.uniform(-limit, limit) - rot.as_euler("xyz", degrees=True)[2]
+            yaw = Rotation.from_euler("z", delta, degrees=True)
+            obj["default_ori"] = (yaw * rot).as_quat(scalar_first=True).tolist()
+        scene["Background"]["intensity"] = int(rng.integers(700, 1301))
+        return scene
+
     for label in ("charger", "socket"):
         obj = scene["Rigid"][label][0]
         xy = np.array(obj["default_pos"][:2]) + rng.uniform([-0.035, -0.005], [0.035, 0.025])
@@ -55,7 +78,7 @@ def record(env, arms, active, phase, obs, action):
     env.samples.append(data)
 
 
-def save(env, output, seed, result, index, started):
+def save(env, output, seed, result, index, started, profile):
     folder = output / f"seed_{seed:07d}.partial"
     folder.mkdir()
     rows = env.samples
@@ -69,7 +92,7 @@ def save(env, output, seed, result, index, started):
     if np.any(np.diff(arrays["physics_step"]) <= 0):
         raise ValueError("Non-increasing simulation clock")
     np.savez_compressed(folder / "trajectory.npz", **arrays)
-    (folder / "layout.json").write_text(json.dumps(make_layout(seed), indent=2))
+    (folder / "layout.json").write_text(json.dumps(make_layout(seed, profile), indent=2))
     for cam in env.metadata["cameras"]:
         video, = Path(env.save_dir).glob(f"episode_{index:07d}_{cam}_*.mp4")
         n = int(subprocess.check_output(["ffprobe", "-v", "error", "-select_streams", "v:0",
@@ -80,6 +103,11 @@ def save(env, output, seed, result, index, started):
     summary = dict(seed=seed, steps=len(rows), success=bool(result["success"]), score=result["score"],
                    lift_m=float(np.max(arrays["charger"][:, 2]) - arrays["charger"][0, 2]),
                    seconds=round(time.monotonic()-started, 3))
+    # Rotate the holdout position so validation covers all tiers.
+    split = "val" if seed % 10 == (seed // 10) % 10 else "train"
+    summary.update(profile=profile, tier=tier(seed) if profile == "coverage" else "pilot",
+                   split=split if summary["success"] else "failed",
+                   reached_insert=bool(np.any(arrays["phase"] == "insert")))
     (folder / "annotation.json").write_text(json.dumps({**env.metadata, **summary}, indent=2))
     folder.rename(folder.with_suffix(""))
     with (output / "episodes.jsonl").open("a") as log:
@@ -91,6 +119,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seed", type=int, default=10000)
     parser.add_argument("--episodes", type=int, default=2)
+    parser.add_argument("--profile", choices=["pilot", "coverage"], default="pilot")
     args, extra = parser.parse_known_args()
     sys.argv[1:] = extra
     if not 1 <= args.episodes <= 25:
@@ -103,7 +132,7 @@ def main():
         manager = env.seed_manager
         manager.seed_list = seeds
         manager.idx, manager.ed_idx = 0, len(seeds)
-        manager.get_seed_scene_info = make_layout
+        manager.get_seed_scene_info = lambda seed: make_layout(seed, args.profile)
         # RoboDojo normally appends one extra video frame after terminal actions.
         stream = env._stream_vision
         env._stream_vision = lambda i, frame: None if env.end_flag[i] else stream(i, frame)
@@ -117,7 +146,7 @@ def main():
             seed = int(env.env_seeds[0])
             evaluate()
             if env.samples and index in env.eval_result["details"]:
-                save(env, output, seed, env.eval_result["details"][index], index, started)
+                save(env, output, seed, env.eval_result["details"][index], index, started, args.profile)
 
         env.run_eval = collect
 

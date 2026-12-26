@@ -58,3 +58,36 @@ when filtering successful demonstrations for imitation learning.
   transition learner may need to collect an additional terminal observation.
 - On Mac with NumPy and OpenCV, check a run with
   `python script/check_plug.py storage/datasets/plug/<run>/seed_???????`.
+
+## Coverage collection (2026-12-27)
+
+The default profile still reproduces the original pilot. The coverage profile
+keeps the left arm, room, robot, cameras and object assets fixed. Each episode
+samples independent charger and socket poses in world metres, and dome
+intensity from 700 to 1300. Yaw is absolute, not an offset from layout 0.
+
+| Tier | Fraction | Charger X / Y | Socket X / Y | Yaw |
+|---|---:|---|---|---|
+| Easy | 20% | [-.32,-.26] / [-.16,-.13] | [.18,.23] / [-.15,-.115] | ±12° |
+| Medium | 60% | [-.37,-.21] / [-.21,-.10] | [.15,.27] / [-.15,-.075] | ±25° |
+| Wide | 20% | [-.42,-.14] / [-.25,-.10] | [.15,.34] / [-.15,-.05] | ±30° |
+
+From the project root on Hetao, choose one allocation.
+
+```bash
+# Current two-GPU batch, seeds 30000–30049
+bash commands/2026-12-27/coverage.sh
+# Separate eight-GPU batch, seeds 31000–31199
+GPUS=8 START_SEED=31000 bash commands/2026-12-27/coverage.sh
+```
+
+On Mac, run `bash commands/2026-12-27/sync_coverage.sh` in rlgym-mac for the
+two-GPU batch. It refreshes the local data, indexes complete episodes and
+copies the result to Pudong. For other batches, pass the desired run folders
+to `python script/index_plug.py RUN1 RUN2 --out storage/datasets/plug/INDEX`.
+Paths in each manifest are relative to storage/datasets/plug. The training
+and validation manifests contain only successful demonstrations. One seed per
+ten is reserved before outcome filtering. Failures go to failed.jsonl.
+For left-arm BC, pair RGB frame i with target_eef[i,0] and grip_command[i,0].
+Do not substitute the measured EEF or train on privileged scene metadata.
+No corrections or intervention labels are provided by the scripted expert.
