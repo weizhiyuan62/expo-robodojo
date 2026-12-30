@@ -12,6 +12,8 @@ import numpy as np
 
 from plug_rule import DOJO, ROOT, rollout, run
 
+sys.path.insert(0, str(ROOT / "src"))
+
 
 def tier(seed):
     # Each group of ten contains two easy, six medium and two wide scenes.
@@ -24,6 +26,12 @@ def make_layout(seed, profile="pilot"):
     template = DOJO / "Assets/Eval_Layout/RoboDojo/arx_x5/0/plug_in_charger_0.json"
     scene = json.loads(template.read_text())
     rng = np.random.default_rng(seed)
+    if profile == "left_xy":
+        # Preserve the template yaw, table, light and object identities.
+        for label, low, high in [("charger", [-.29,-.17], [-.22,-.12]),
+                                 ("socket", [.21,-.145], [.265,-.095])]:
+            scene["Rigid"][label][0]["default_pos"][:2] = rng.uniform(low, high).tolist()
+        return scene
     if profile == "coverage":
         # Sample absolute XY and yaw independently, retaining the asset's small tilt.
         bounds = {
@@ -103,9 +111,29 @@ def save(env, output, seed, result, index, started, profile):
     summary = dict(seed=seed, steps=len(rows), success=bool(result["success"]), score=result["score"],
                    lift_m=float(np.max(arrays["charger"][:, 2]) - arrays["charger"][0, 2]),
                    seconds=round(time.monotonic()-started, 3))
+    if "ik_status" in arrays:
+        from expo_robodojo.envs.ik_trace import summarize_ik
+        summary["ik"] = summarize_ik(arrays, env.metadata["arm_order"])
+        env.metadata["ik_status_codes"] = {"-1": "not called", "0": "failed", "1": "solved"}
+        env.metadata["ik_qpos_valid"] = "only where ik_status == 1"
+        phases = {}
+        for phase in dict.fromkeys(arrays["phase"].tolist()):
+            mask = arrays["phase"] == phase
+            phases[phase] = summarize_ik({k: arrays[k][mask] for k in (
+                "index", "ik_status", "eef_error_mm", "eef_error_deg")}, env.metadata["arm_order"])
+        (folder / "ik_by_phase.json").write_text(json.dumps(phases, indent=2))
+    if "tip_in_hole_m" in arrays:
+        summary["last_phase"] = str(arrays["phase"][-1])
+        summary["final_tip_mm"] = (1000 * arrays["tip_in_hole_m"][-1]).round(2).tolist()
+        idx = np.flatnonzero(arrays["phase"] == "insert")
+        if idx.size:
+            summary["insert_frames"] = [int(idx[0]), int(idx[-1])]
+            summary["insert_pitch_deg"] = float(np.median(arrays["left_pitch_deg"][idx]))
+            summary["insert_uv_depth"] = np.median(arrays["hole_uv_depth"][idx], axis=0).round(3).tolist()
+            summary["pre_insert_xy_mm"] = float(np.linalg.norm(arrays["tip_in_hole_m"][idx[0], :2])*1000)
     # Rotate the holdout position so validation covers all tiers.
     split = "val" if seed % 10 == (seed // 10) % 10 else "train"
-    summary.update(profile=profile, tier=tier(seed) if profile == "coverage" else "pilot",
+    summary.update(profile=profile, tier=tier(seed) if profile == "coverage" else profile,
                    split=split if summary["success"] else "failed",
                    reached_insert=bool(np.any(arrays["phase"] == "insert")))
     (folder / "annotation.json").write_text(json.dumps({**env.metadata, **summary}, indent=2))
@@ -119,15 +147,23 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--seed", type=int, default=10000)
     parser.add_argument("--episodes", type=int, default=2)
-    parser.add_argument("--profile", choices=["pilot", "coverage"], default="pilot")
+    parser.add_argument("--profile", choices=["pilot", "coverage", "left_xy"], default="pilot")
+    parser.add_argument("--policy", choices=["single", "handoff"], default="single")
+    parser.add_argument("--pitch", type=float, default=30.)
     args, extra = parser.parse_known_args()
     sys.argv[1:] = extra
     if not 1 <= args.episodes <= 25:
         parser.error("choose 1 to 25 episodes per simulator launch")
-    output = ROOT / "storage/datasets/plug" / os.environ["ROBODOJO_RUN_ID"]
+    if args.policy == "handoff":
+        from expo_robodojo.policy.charger import rollout as handoff
+        if args.profile != "left_xy" or not 20 <= args.pitch <= 40:
+            parser.error("handoff requires left_xy and a camera pitch of 20 to 40 degrees")
+    output = Path(os.environ.get("PLUG_OUTPUT", ROOT / "storage/datasets/plug" / os.environ["ROBODOJO_RUN_ID"]))
     output.mkdir(parents=True, exist_ok=False)
 
     def configure(env):
+        from expo_robodojo.envs.ik_trace import trace_ik
+        trace_ik(env)
         seeds = list(range(args.seed, args.seed + args.episodes))
         manager = env.seed_manager
         manager.seed_list = seeds
@@ -136,7 +172,10 @@ def main():
         # RoboDojo normally appends one extra video frame after terminal actions.
         stream = env._stream_vision
         env._stream_vision = lambda i, frame: None if env.end_flag[i] else stream(i, frame)
-        env.eval_one_episode = lambda: rollout(env, record)
+        if args.policy == "handoff":
+            env.eval_one_episode = lambda: handoff(env, record, args.pitch)
+        else:
+            env.eval_one_episode = lambda: rollout(env, record)
         evaluate = env.run_eval
 
         def collect():
@@ -146,12 +185,15 @@ def main():
             seed = int(env.env_seeds[0])
             evaluate()
             if env.samples and index in env.eval_result["details"]:
+                env.metadata.update(policy=args.policy, requested_pitch_deg=args.pitch if args.policy == "handoff" else None)
                 save(env, output, seed, env.eval_result["details"][index], index, started, args.profile)
 
         env.run_eval = collect
 
     run(args.episodes, configure)
-    if len((output / "episodes.jsonl").read_text().splitlines()) != args.episodes:
+    rows = [json.loads(line) for line in (output / "episodes.jsonl").read_text().splitlines()]
+    print("Official successes:", sum(r["success"] for r in rows), "/", len(rows), flush=True)
+    if len(rows) != args.episodes:
         raise RuntimeError("Incomplete run; inspect unstable or skipped episodes")
 
 

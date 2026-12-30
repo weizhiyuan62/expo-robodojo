@@ -9,7 +9,7 @@ if ! command -v vulkaninfo >/dev/null || ! command -v ffprobe >/dev/null || ! dp
     apt-get install -y --no-install-recommends libvulkan1 vulkan-tools libxt6 libgl1 libegl1 libxrender1 libxext6 libsm6 libxi6 libxrandr2 libxkbcommon0 libxinerama1 libxcursor1 libglu1-mesa ffmpeg
 fi
 vulkaninfo --summary | grep deviceName
-"$ROBODOJO_PYTHON" -S script/merge_isaac.py
+"$ROBODOJO_PYTHON" "$base/research/rlgym/storage/assets/robodojo/configure.py"
 export UV_NO_CONFIG=1 UV_CACHE_DIR=/tmp/dojo-uv
 "$base/tools/uv-runtime/bin/uv" pip install --python "$ROBODOJO_PYTHON" \
     --target /tmp/dojo51-addons --no-deps --default-index https://mirrors.aliyun.com/pypi/simple/ \

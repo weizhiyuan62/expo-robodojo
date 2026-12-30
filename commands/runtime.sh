@@ -1,4 +1,4 @@
-base=/data/250010203/weizhiyuan
+base=/data/yanchaoyang/weizhiyuan
 export HOME=$base
 export ROBODOJO_PYTHON="$base/miniconda3/envs/robodojo/bin/python"
 export LD_LIBRARY_PATH="$base/tools/nvidia-graphics/580.95.05/lib:${LD_LIBRARY_PATH:-}"
